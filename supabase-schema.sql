@@ -1,11 +1,12 @@
--- استماراتي | مخطط قاعدة البيانات لـ Supabase
--- نفّذ الملف كاملاً من Supabase Dashboard > SQL Editor > New query.
+-- استماراتي | مخطط لوحة المدير والروابط العامة
+-- نفّذ الملف كاملاً في Supabase > SQL Editor.
+-- المشاركون لا يحتاجون إلى حسابات. لوحة الإدارة تستخدم Vercel API بمفتاح خادمي سري.
 
 create extension if not exists pgcrypto;
 
 create table if not exists public.forms (
   id uuid primary key default gen_random_uuid(),
-  owner_id uuid not null references auth.users(id) on delete cascade,
+  owner_id uuid references auth.users(id) on delete set null,
   title text not null check (char_length(title) between 1 and 120),
   description text not null default '',
   category text not null default 'عام',
@@ -16,6 +17,9 @@ create table if not exists public.forms (
   updated_at timestamptz not null default now()
 );
 
+-- توافق مع جدول الاستمارات القديم الذي كان يفرض مالكاً مسجلاً.
+alter table public.forms alter column owner_id drop not null;
+
 create table if not exists public.responses (
   id uuid primary key default gen_random_uuid(),
   form_id uuid not null references public.forms(id) on delete cascade,
@@ -23,12 +27,18 @@ create table if not exists public.responses (
   submitted_at timestamptz not null default now()
 );
 
-create index if not exists forms_owner_updated_idx
-  on public.forms(owner_id, updated_at desc);
-create index if not exists forms_public_status_idx
-  on public.forms(status) where status = 'نشطة';
-create index if not exists responses_form_date_idx
-  on public.responses(form_id, submitted_at desc);
+-- بيانات دخول المدير: كلمة المرور لا تُحفظ كنص، بل كهاش مملّح من خادم Vercel.
+create table if not exists public.admin_credentials (
+  id integer primary key check (id = 1),
+  username text not null unique,
+  password_hash text not null,
+  salt text not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists forms_updated_idx on public.forms(updated_at desc);
+create index if not exists forms_public_status_idx on public.forms(status) where status = 'نشطة';
+create index if not exists responses_form_date_idx on public.responses(form_id, submitted_at desc);
 
 create or replace function public.set_updated_at()
 returns trigger
@@ -47,38 +57,31 @@ for each row execute function public.set_updated_at();
 
 alter table public.forms enable row level security;
 alter table public.responses enable row level security;
+alter table public.admin_credentials enable row level security;
 
--- الاستمارات: المالك يستطيع إدارة استمارته، والجمهور يستطيع قراءة المنشور فقط.
-drop policy if exists "forms_select_owner_or_published" on public.forms;
-create policy "forms_select_owner_or_published"
-on public.forms for select
-to anon, authenticated
-using (status = 'نشطة' or owner_id = auth.uid());
+-- احذف كل السياسات القديمة لهذه الجداول حتى لا تبقى صلاحيات مالك/حساب سابقة.
+do $$
+declare p record;
+begin
+  for p in
+    select schemaname, tablename, policyname
+    from pg_policies
+    where schemaname = 'public'
+      and tablename in ('forms', 'responses', 'admin_credentials')
+  loop
+    execute format('drop policy if exists %I on %I.%I', p.policyname, p.schemaname, p.tablename);
+  end loop;
+end;
+$$;
 
-drop policy if exists "forms_insert_owner" on public.forms;
-create policy "forms_insert_owner"
-on public.forms for insert
-to authenticated
-with check (owner_id = auth.uid());
+-- الزائر يستطيع قراءة الاستمارات النشطة فقط.
+create policy public_read_active_forms
+on public.forms for select to anon
+using (status = 'نشطة');
 
-drop policy if exists "forms_update_owner" on public.forms;
-create policy "forms_update_owner"
-on public.forms for update
-to authenticated
-using (owner_id = auth.uid())
-with check (owner_id = auth.uid());
-
-drop policy if exists "forms_delete_owner" on public.forms;
-create policy "forms_delete_owner"
-on public.forms for delete
-to authenticated
-using (owner_id = auth.uid());
-
--- الردود: يمكن إرسال رد إلى استمارة منشورة فقط. لا يستطيع المشارك قراءة ردود الآخرين.
-drop policy if exists "responses_public_insert_to_published_form" on public.responses;
-create policy "responses_public_insert_to_published_form"
-on public.responses for insert
-to anon, authenticated
+-- الزائر يستطيع إضافة رد إلى استمارة نشطة فقط، ولا يستطيع قراءة الردود أو تعديلها أو حذفها.
+create policy public_insert_response_to_active_form
+on public.responses for insert to anon
 with check (
   exists (
     select 1 from public.forms f
@@ -86,30 +89,17 @@ with check (
   )
 );
 
-drop policy if exists "responses_owner_select" on public.responses;
-create policy "responses_owner_select"
-on public.responses for select
-to authenticated
-using (
-  exists (
-    select 1 from public.forms f
-    where f.id = form_id and f.owner_id = auth.uid()
-  )
-);
+-- واجهة المشاركين العامة: SELECT على النشطة وINSERT للردود فقط.
+grant usage on schema public to anon, service_role;
+revoke all on public.forms from public, anon, authenticated;
+revoke all on public.responses from public, anon, authenticated;
+grant select on public.forms to anon;
+grant insert on public.responses to anon;
 
-drop policy if exists "responses_owner_delete" on public.responses;
-create policy "responses_owner_delete"
-on public.responses for delete
-to authenticated
-using (
-  exists (
-    select 1 from public.forms f
-    where f.id = form_id and f.owner_id = auth.uid()
-  )
-);
+-- جدول المدير غير متاح لأي دور يستخدمه المتصفح.
+revoke all on public.admin_credentials from public, anon, authenticated;
 
--- صلاحيات الجدولين، مع بقاء التحكم الفعلي بسياسات RLS أعلاه.
-grant select on public.forms to anon, authenticated;
-grant insert, update, delete on public.forms to authenticated;
-grant insert on public.responses to anon, authenticated;
-grant select, delete on public.responses to authenticated;
+-- وصول الإدارة يتم حصراً عبر مفتاح Supabase السري في خادم Vercel.
+grant all on public.forms to service_role;
+grant all on public.responses to service_role;
+grant all on public.admin_credentials to service_role;
