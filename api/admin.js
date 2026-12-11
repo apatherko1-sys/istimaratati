@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 
 const COOKIE_NAME = 'istimarat_admin';
-const SESSION_SECONDS = 8 * 60 * 60;
+const SESSION_SECONDS = 30 * 24 * 60 * 60;
 
 function json(res, status, data) {
   res.statusCode = status;
@@ -211,7 +211,7 @@ module.exports = async function handler(req, res) {
     const session = await requireAdmin(req, res); if (!session) return;
 
     if (req.method === 'GET' && action === 'forms') {
-      const rows = await db('forms?select=id,title,description,category,status,fields,settings,created_at,updated_at&order=updated_at.desc');
+      const rows = await db('forms?select=id,slug,title,description,category,status,fields,settings,created_at,updated_at&order=updated_at.desc');
       const responseRows = await db('responses?select=form_id,submitted_at');
       const counts = {}, weekly = {}, week = Date.now() - 7 * 86400000;
       for (const row of (responseRows || [])) {
@@ -232,8 +232,13 @@ module.exports = async function handler(req, res) {
     if (req.method === 'POST' && action === 'save-form') {
       const form = body.form || {};
       if (!form.id || !/^[0-9a-f-]{36}$/i.test(form.id) || !String(form.title || '').trim() || !Array.isArray(form.fields)) return json(res, 400, { error: 'بيانات الاستمارة غير مكتملة.' });
+      const slug = String(form.slug || '').normalize('NFC').trim();
+      if (!slug || slug.length > 80 || !/^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u.test(slug)) {
+        return json(res, 400, { error: 'اسم رابط الاستمارة غير صالح.' });
+      }
       const payload = {
         id: form.id,
+        slug,
         title: String(form.title).slice(0, 120),
         description: String(form.description || ''),
         category: String(form.category || 'عام'),
@@ -271,9 +276,16 @@ module.exports = async function handler(req, res) {
     if (req.method === 'POST' && action === 'import-backup') {
       const imported = Array.isArray(body.forms) ? body.forms : [];
       if (imported.length > 300) return json(res, 400, { error: 'النسخة الاحتياطية كبيرة جداً.' });
+      const usedSlugs = new Set();
       for (const form of imported) {
         if (!form.id || !Array.isArray(form.fields)) continue;
-        const payload = { id: form.id, title: String(form.title || 'استمارة مستوردة').slice(0, 120), description: String(form.description || ''), category: String(form.category || 'عام'), status: ['مسودة', 'نشطة', 'مغلقة'].includes(form.status) ? form.status : 'مسودة', fields: form.fields, settings: form.settings || {}, updated_at: new Date().toISOString() };
+        const importedSlug = String(form.slug || form.id).normalize('NFC').trim();
+        const baseSlug = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u.test(importedSlug) && importedSlug.length <= 80 ? importedSlug : form.id;
+        let safeSlug = baseSlug;
+        let suffix = 2;
+        while (usedSlugs.has(safeSlug)) safeSlug = `${baseSlug.slice(0, 75)}-${suffix++}`;
+        usedSlugs.add(safeSlug);
+        const payload = { id: form.id, slug: safeSlug, title: String(form.title || 'استمارة مستوردة').slice(0, 120), description: String(form.description || ''), category: String(form.category || 'عام'), status: ['مسودة', 'نشطة', 'مغلقة'].includes(form.status) ? form.status : 'مسودة', fields: form.fields, settings: form.settings || {}, updated_at: new Date().toISOString() };
         await db('forms?on_conflict=id', 'POST', payload, 'resolution=merge-duplicates,return=minimal');
         const responseRows = (Array.isArray(form.responses) ? form.responses : []).map(r => ({ form_id: form.id, answers: r.answers || {}, submitted_at: r.submittedAt || r.submitted_at || new Date().toISOString() }));
         if (responseRows.length) await db('responses', 'POST', responseRows, 'return=minimal');
