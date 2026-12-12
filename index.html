@@ -261,6 +261,43 @@ async function renderResponses(){const id=$('#responsesFormSelect').value;select
 function viewResponse(id){const r=activeResponses.find(x=>x.id===id);const f=forms.find(x=>x.id===$('#responsesFormSelect').value);if(!r||!f)return;const fieldByIndex=f.fields;const entries=Object.entries(r.answers||{});$('#detailTitle').textContent='تفاصيل الرد';$('#detailContent').innerHTML=`<p class="muted" style="margin-bottom:14px">تاريخ الإرسال: ${formatDateTime(r.submittedAt)}</p>${entries.map(([k,v])=>{const i=Number(k.replace('field_',''));const label=fieldByIndex[i]?.label||`إجابة ${i+1}`;return `<div class="response-answer"><strong>${escapeHTML(label)}</strong><span>${escapeHTML(Array.isArray(v)?v.join('، '):v)}</span></div>`}).join('')||'<p class="muted">لا توجد إجابات.</p>'}`;$('#detailDialog').showModal()}
 async function deleteResponse(id){if(!await confirmAction('هل تريد حذف هذا الرد نهائياً؟'))return;try{await adminApi('delete-response','POST',{id});await renderResponses();await loadForms();renderDashboard();toast('تم حذف الرد.')}catch(e){toast(friendlyError(e))}}
 function csvCell(v){return '"'+String(v??'').replace(/"/g,'""')+'"'}
+function responseValueText(value){if(Array.isArray(value))return value.map(responseValueText).filter(Boolean).join('، ');if(value===null||value===undefined)return '';if(typeof value==='boolean')return value?'نعم':'لا';if(typeof value==='object')return Object.values(value).map(responseValueText).filter(Boolean).join('، ');return String(value).trim()}
+function printResponsesAsTable(){
+ const formId=$('#responsesFormSelect').value,form=forms.find(x=>x.id===formId);
+ if(!form){toast('اختر استمارة أولاً.');return}
+ const fields=(form.fields||[]).map((field,index)=>({field,index})).filter(x=>x.field.type!=='info'&&String(x.field.label||'').trim());
+ if(!fields.length){toast('لا توجد حقول إجابة لعرضها في الجدول.');return}
+ if(!activeResponses.length){toast('لا توجد ردود للطباعة.');return}
+ const query=$('#responseSearch').value.trim().toLowerCase();
+ const responses=activeResponses.filter(r=>!query||JSON.stringify(r.answers||{}).toLowerCase().includes(query));
+ if(!responses.length){toast('لا توجد ردود مطابقة للبحث.');return}
+ const popup=window.open('','_blank');
+ if(!popup){toast('اسمح بفتح نافذة الطباعة من إعدادات المتصفح ثم أعد المحاولة.');return}
+ const headers=['#',...fields.map(x=>x.field.label),'تاريخ الرد'];
+ const head=`<tr>${headers.map(h=>`<th>${escapeHTML(h)}</th>`).join('')}</tr>`;
+ const body=responses.map((response,rowIndex)=>{
+  const cells=[String(rowIndex+1),...fields.map(({index})=>responseValueText(response.answers?.[`field_${index}`])),formatDateTime(response.submittedAt||response.submitted_at)];
+  return `<tr>${cells.map(value=>`<td>${escapeHTML(value)}</td>`).join('')}</tr>`;
+ }).join('');
+ const fontSize=fields.length>10?'7pt':fields.length>7?'8pt':'9pt';
+ const html=`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(safeFileName(form.title))}-الردود</title><style>
+  @page{size:A4 landscape;margin:8mm}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#fff;color:#111;font-family:Arial,"Noto Naskh Arabic",Tahoma,sans-serif;direction:rtl}
+  table{width:100%;border-collapse:collapse;table-layout:auto;direction:rtl;font-size:${fontSize}}
+  thead{display:table-header-group}
+  tr{break-inside:avoid;page-break-inside:avoid}
+  th,td{border:1px solid #9b9b9b;padding:4px 5px;text-align:center;vertical-align:middle;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+  th{font-weight:700;background:#f0f0f0;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  @media screen{body{padding:8px}table{font-size:12px}}
+  @media print{html,body{width:100%;height:auto}table{width:100%}}
+ </style></head><body><table><thead>${head}</thead><tbody>${body}</tbody></table></body></html>`;
+ popup.document.open();popup.document.write(html);popup.document.close();
+ const runPrint=()=>{if(popup.closed)return;popup.focus();popup.print()};
+ const fontsReady=popup.document.fonts?.ready;
+ if(fontsReady&&typeof fontsReady.then==='function')fontsReady.then(runPrint,runPrint);else popup.setTimeout(runPrint,350);
+ popup.addEventListener('afterprint',()=>popup.close(),{once:true});
+}
 function exportCSV(){const f=forms.find(x=>x.id===$('#responsesFormSelect').value);if(!f||!activeResponses.length){toast('لا توجد ردود لتصديرها.');return}const headers=['تاريخ الرد',...f.fields.filter(x=>x.type!=='info').map(x=>x.label)];const rows=activeResponses.map(r=>[formatDateTime(r.submittedAt),...f.fields.filter(field=>field.type!=='info').map(field=>{const i=f.fields.indexOf(field),v=r.answers?.[`field_${i}`];return Array.isArray(v)?v.join('؛ '):v??''})]);const csv='\uFEFF'+[headers,...rows].map(row=>row.map(csvCell).join(',')).join('\r\n');downloadBlob(csv,`${safeFileName(f.title)}-الردود.csv`,'text/csv;charset=utf-8;');toast('تم تصدير الردود بصيغة CSV.')}
 function safeFileName(s){return String(s||'استمارة').replace(/[\\/:*?"<>|]/g,'-').slice(0,80)}
 function downloadBlob(content,name,type){const blob=new Blob([content],{type}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
@@ -318,7 +355,7 @@ $('#fieldsList').addEventListener('click',e=>{const card=e.target.closest('.fiel
 $('#fieldsList').addEventListener('dragstart',e=>{const c=e.target.closest('.field-card');if(!c)return;draggedFieldId=c.dataset.id;c.classList.add('dragging');e.dataTransfer.effectAllowed='move'});$('#fieldsList').addEventListener('dragend',e=>{e.target.closest('.field-card')?.classList.remove('dragging');$$('.field-card').forEach(c=>c.classList.remove('drag-over'))});$('#fieldsList').addEventListener('dragover',e=>{e.preventDefault();const c=e.target.closest('.field-card');if(c&&c.dataset.id!==draggedFieldId)c.classList.add('drag-over')});$('#fieldsList').addEventListener('drop',e=>{e.preventDefault();const target=e.target.closest('.field-card');if(!target||!draggedFieldId||target.dataset.id===draggedFieldId)return;const from=currentFields.findIndex(f=>f.id===draggedFieldId),to=currentFields.findIndex(f=>f.id===target.dataset.id);if(from<0||to<0)return;const [moved]=currentFields.splice(from,1);currentFields.splice(to,0,moved);draggedFieldId=null;renderFields()});
 $('#formsTable').addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;const {action,id}=b.dataset;if(action==='edit')editForm(id);if(action==='responses'){showPage('responses');$('#responsesFormSelect').value=id;renderResponses()}if(action==='preview'){const f=forms.find(x=>x.id===id);if(f)openPreview(f.fields,f.title)}if(action==='duplicate')duplicateForm(id);if(action==='share')shareForm(id);if(action==='toggle')updateStatus(id);if(action==='delete')deleteForm(id)});
 $('#formSearch').addEventListener('input',renderDashboard);$('#statusFilter').addEventListener('change',renderDashboard);$('#responsesFormSelect').addEventListener('change',renderResponses);$('#responseSearch').addEventListener('input',renderResponses);$('#responsesTable').addEventListener('click',e=>{const b=e.target.closest('[data-response-action]');if(!b)return;if(b.dataset.responseAction==='view')viewResponse(b.dataset.id);if(b.dataset.responseAction==='delete')deleteResponse(b.dataset.id)});
-$('#exportResponsesButton').addEventListener('click',exportCSV);$('#printResponsesButton').addEventListener('click',()=>window.print());
+$('#exportResponsesButton').addEventListener('click',exportCSV);$('#printResponsesButton').addEventListener('click',printResponsesAsTable);
 $$('[data-close]').forEach(b=>b.addEventListener('click',()=>$('#'+b.dataset.close).close()));$('#accountButton').addEventListener('click',signOut);$('#adminLoginForm').addEventListener('submit',handleAdminLogin);$('#saveAdminCredentialsButton').addEventListener('click',saveAdminCredentials);$('#themeButton').addEventListener('click',toggleTheme);$('#settingsThemeButton').addEventListener('click',toggleTheme);$('#pdfFileInput').addEventListener('change',e=>loadPdfSource(e.target.files?.[0]));$('#pdfFontScale').addEventListener('input',e=>$('#pdfFontScaleValue').textContent=e.target.value+'%');$('#applyPdfFontButton').addEventListener('click',applyPdfFont);$('#downloadPdfButton').addEventListener('click',downloadEditedPdf);
 $('#backupExportButton').addEventListener('click',exportBackup);$('#backupImportButton').addEventListener('click',()=>$('#backupFile').click());$('#backupFile').addEventListener('change',e=>{const f=e.target.files?.[0];if(f)importBackup(f);e.target.value=''});
 startApp();
