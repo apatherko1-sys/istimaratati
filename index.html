@@ -273,10 +273,10 @@ function printResponsesAsTable(){
  if(!responses.length){toast('لا توجد ردود مطابقة للبحث.');return}
  const popup=window.open('','_blank');
  if(!popup){toast('اسمح بفتح نافذة الطباعة من إعدادات المتصفح ثم أعد المحاولة.');return}
- const headers=['#',...fields.map(x=>x.field.label),'تاريخ الرد'];
+ const headers=['#',...fields.map(x=>x.field.label)];
  const head=`<tr>${headers.map(h=>`<th>${escapeHTML(h)}</th>`).join('')}</tr>`;
  const body=responses.map((response,rowIndex)=>{
-  const cells=[String(rowIndex+1),...fields.map(({index})=>responseValueText(response.answers?.[`field_${index}`])),formatDateTime(response.submittedAt||response.submitted_at)];
+  const cells=[String(rowIndex+1),...fields.map(({index})=>responseValueText(response.answers?.[`field_${index}`]))];
   return `<tr>${cells.map(value=>`<td>${escapeHTML(value)}</td>`).join('')}</tr>`;
  }).join('');
  const fontSize=fields.length>10?'7pt':fields.length>7?'8pt':'9pt';
